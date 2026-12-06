@@ -11,7 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let sampler = MemorySampler()
     private let demo = Demo(enabled: CommandLine.arguments.contains("--demo"))
     private var history = History(capacity: Graph.historyCapacity)
-    private var timer: DispatchSourceTimer?
+    private var timer: Timer?
     private var pressureSource: DispatchSourceMemoryPressure?
 
     private let menu = NSMenu()
@@ -47,14 +47,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func startTimer() {
-        timer?.cancel()
-        // The main queue is serviced while the menu tracks, so the graph keeps moving.
-        let timer = DispatchSource.makeTimerSource(queue: .main)
-        timer.schedule(deadline: .now() + interval, repeating: interval, leeway: .milliseconds(Int(interval * 100)))
-        timer.setEventHandler { [weak self] in
+        timer?.invalidate()
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
-        timer.resume()
+        timer.tolerance = interval / 10
+        // Common modes keep it firing while the menu tracks; the main dispatch queue doesn't run then.
+        RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
     }
 
