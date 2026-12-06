@@ -25,7 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var interval: TimeInterval {
         get {
             let stored = UserDefaults.standard.double(forKey: Self.intervalKey)
-            return Self.intervals.contains(stored) ? stored : 2
+            return Self.intervals.contains(stored) ? stored : 10
         }
         set { UserDefaults.standard.set(newValue, forKey: Self.intervalKey) }
     }

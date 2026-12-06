@@ -16,7 +16,7 @@ Click it to see:
 - current memory pressure and level
 - memory used, total, and swap
 - the five processes using the most memory (physical footprint, same as Activity Monitor's Memory column), updating live while the menu is open
-- update frequency (0.5, 1, 2, 5, or 10 seconds), Launch at Login, and a shortcut to Activity Monitor
+- update frequency (0.5, 1, 2, 5, or 10 seconds; default 10), Launch at Login, and a shortcut to Activity Monitor
 
 ## Lightweight by design
 
@@ -27,7 +27,7 @@ Click it to see:
 - The process list is only scanned while the menu is open.
 - When the whole graph is at normal pressure it's drawn as a template image, so the system tints it like every other menu bar icon.
 
-On an M-series Mac it uses about 14 MB of memory and effectively 0% CPU at the default 2-second interval.
+On an M-series Mac it uses about 14 MB of memory and effectively 0% CPU at the default 10-second interval.
 
 ## Install
 
