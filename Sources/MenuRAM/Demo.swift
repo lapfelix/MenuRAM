@@ -17,14 +17,19 @@ final class Demo {
         return MemorySample(pressure: pressure, level: level)
     }
 
-    let names = ["Xcode", "Safari", "Music", "Mail", "Finder"]
-    let processes = [6.4, 3.1, 2.2, 0.9, 0.4].map {
-        ProcessMemory(pid: 0, footprint: UInt64($0 * 1_073_741_824))
-    }
+    let groups: [ProcessGroup] = [
+        ProcessGroup(name: "Xcode", footprint: 9_100_000_000, count: 12, iconPath: nil),
+        ProcessGroup(name: "Claude Code", footprint: 6_800_000_000, count: 19, iconPath: nil),
+        ProcessGroup(name: "Safari", footprint: 3_900_000_000, count: 23, iconPath: nil),
+        ProcessGroup(name: "Simulator", footprint: 2_400_000_000, count: 214, iconPath: nil),
+        ProcessGroup(name: "Finder", footprint: 410_000_000, count: 1, iconPath: nil),
+    ]
 
-    func icon(_ index: Int) -> NSImage {
-        let ids = ["com.apple.dt.Xcode", "com.apple.Safari", "com.apple.Music", "com.apple.mail", "com.apple.finder"]
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: ids[index]) else { return NSImage() }
-        return NSWorkspace.shared.icon(forFile: url.path)
+    func icon(for group: ProcessGroup) -> NSImage {
+        let ids = ["Xcode": "com.apple.dt.Xcode", "Claude Code": "com.anthropic.claudefordesktop", "Safari": "com.apple.Safari", "Simulator": "com.apple.iphonesimulator", "Finder": "com.apple.finder"]
+        guard ids[group.name].flatMap({ NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }) != nil else { return Processes.icon(for: group) }
+        let icon = NSWorkspace.shared.icon(forFile: NSWorkspace.shared.urlForApplication(withBundleIdentifier: ids[group.name] ?? "")?.path ?? "")
+        icon.size = NSSize(width: 16, height: 16)
+        return icon
     }
 }

@@ -2,7 +2,7 @@ import AppKit
 import ServiceManagement
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate {
     private static let intervals: [TimeInterval] = [0.5, 1, 2, 5, 10]
     private static let intervalKey = "UpdateInterval"
     private static let processCount = 5
@@ -13,14 +13,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var history = History(capacity: Graph.historyCapacity)
     private var timer: Timer?
     private var pressureSource: DispatchSourceMemoryPressure?
-
-    private let menu = NSMenu()
-    private let summaryItem = NSMenuItem()
-    private let usageItem = NSMenuItem()
-    private var processItems: [NSMenuItem] = []
-    private let intervalMenu = NSMenu()
-    private let loginItem = NSMenuItem(title: "Launch at Login", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
-    private var menuIsOpen = false
+    private var dropdown: Dropdown?
+    private var dropdownClosedAt: TimeInterval = 0
+    private var pressedLayer: CALayer?
 
     private var interval: TimeInterval {
         get {
@@ -31,8 +26,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        buildMenu()
-        statusItem.menu = menu
+        if let button = statusItem.button {
+            button.target = self
+            button.action = #selector(toggleDropdown)
+            button.sendAction(on: [.leftMouseDown, .rightMouseDown])
+        }
         // Seed a full flat history so the graph isn't an empty box at launch.
         let first = demo.enabled ? nil : sampler.sample()
         for _ in 0..<history.capacity - 1 { history.append(first ?? demo.next()) }
@@ -40,9 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         startTimer()
         observePressureChanges()
         if CommandLine.arguments.contains("--open-menu") {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [statusItem] in
-                statusItem.button?.performClick(nil)
-            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.toggleDropdown() }
         }
     }
 
@@ -52,7 +48,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             MainActor.assumeIsolated { self?.tick() }
         }
         timer.tolerance = interval / 10
-        // Common modes keep it firing while the menu tracks; the main dispatch queue doesn't run then.
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
     }
@@ -74,134 +69,106 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let button = statusItem.button else { return }
         button.image = Graph.image(for: history)
         button.setAccessibilityLabel("Memory pressure \(sample.pressure)%, \(sample.level.name)")
-        if menuIsOpen { refreshMenuContents() }
+        dropdown?.update(rows: makeRows())
     }
 
-    private func buildMenu() {
-        menu.delegate = self
-        menu.autoenablesItems = false
-
-        // Enabled so the level color isn't dimmed; clicking opens Activity Monitor.
-        for item in [summaryItem, usageItem] {
-            item.action = #selector(openActivityMonitor)
-            item.target = self
+    @objc private func toggleDropdown() {
+        if let dropdown {
+            dropdown.close()
+            return
         }
-        menu.addItem(summaryItem)
-        menu.addItem(usageItem)
-        menu.addItem(.separator())
-
-        let header = NSMenuItem(title: "Top Memory", action: nil, keyEquivalent: "")
-        header.isEnabled = false
-        menu.addItem(header)
-        for _ in 0..<Self.processCount {
-            let item = NSMenuItem(title: "", action: #selector(openActivityMonitor), keyEquivalent: "")
-            item.target = self
-            processItems.append(item)
-            menu.addItem(item)
+        // The icon's click also reaches the panel's outside-click monitor and closes it first; don't reopen.
+        guard let button = statusItem.button, ProcessInfo.processInfo.systemUptime - dropdownClosedAt > 0.3 else { return }
+        let dropdown = Dropdown(rows: makeRows()) { [weak self] action in self?.perform(action) }
+        dropdown.onClose = { [weak self] in
+            self?.dropdownClosedAt = ProcessInfo.processInfo.systemUptime
+            self?.setPressed(false)
+            // Released on the next turn so the panel isn't freed inside its own callbacks.
+            DispatchQueue.main.async { self?.dropdown = nil }
         }
-        menu.addItem(.separator())
-
-        for value in Self.intervals {
-            let title = value < 1 ? "\(value) Seconds" : "\(Int(value)) Second\(value == 1 ? "" : "s")"
-            let item = NSMenuItem(title: title, action: #selector(selectInterval(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = value
-            intervalMenu.addItem(item)
-        }
-        let intervalItem = NSMenuItem(title: "Update Every", action: nil, keyEquivalent: "")
-        intervalItem.submenu = intervalMenu
-        menu.addItem(intervalItem)
-
-        loginItem.target = self
-        menu.addItem(loginItem)
-
-        let activityMonitor = NSMenuItem(title: "Open Activity Monitor", action: #selector(openActivityMonitor), keyEquivalent: "")
-        activityMonitor.target = self
-        menu.addItem(activityMonitor)
-        menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "Quit MenuRAM", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        self.dropdown = dropdown
+        dropdown.show(below: button)
+        setPressed(true)
     }
 
-    func menuWillOpen(_ menu: NSMenu) {
-        menuIsOpen = true
-        refreshMenuContents()
-        for item in intervalMenu.items {
-            item.state = (item.representedObject as? TimeInterval) == interval ? .on : .off
+    /// Status item buttons only get the system's pressed pill for real menus, so draw one.
+    private func setPressed(_ pressed: Bool) {
+        guard let button = statusItem.button else { return }
+        if !pressed {
+            pressedLayer?.removeFromSuperlayer()
+            pressedLayer = nil
+            return
         }
-        loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        button.wantsLayer = true
+        let pill = CALayer()
+        let height = min(button.bounds.height, 24)
+        pill.frame = NSRect(x: 0, y: (button.bounds.height - height) / 2, width: button.bounds.width, height: height)
+        pill.cornerRadius = height / 2
+        button.effectiveAppearance.performAsCurrentDrawingAppearance {
+            pill.backgroundColor = NSColor.labelColor.withAlphaComponent(0.18).cgColor
+        }
+        button.layer?.insertSublayer(pill, at: 0)
+        pressedLayer = pill
     }
 
-    func menuDidClose(_ menu: NSMenu) {
-        menuIsOpen = false
-    }
-
-    private func refreshMenuContents() {
+    private func makeRows() -> [DropdownRow] {
         let formatter = ByteCountFormatter()
         formatter.countStyle = .memory
+        let font = NSFont.menuFont(ofSize: 0)
+        var rows: [DropdownRow] = []
 
         if let sample = history.last {
-            let title = NSMutableAttributedString(string: "Memory Pressure  \(sample.pressure)%  ", attributes: [.font: NSFont.menuFont(ofSize: 0)])
+            let title = NSMutableAttributedString(string: "Memory Pressure  \(sample.pressure)%  ", attributes: [.font: font, .foregroundColor: NSColor.labelColor])
             let levelColor: NSColor = switch sample.level {
             case .normal: .secondaryLabelColor
             case .warning: .systemOrange
             case .critical: .systemRed
             }
-            title.append(NSAttributedString(string: sample.level.name, attributes: [
-                .font: NSFont.menuFont(ofSize: 0),
-                .foregroundColor: levelColor,
-            ]))
-            summaryItem.attributedTitle = title
+            title.append(NSAttributedString(string: sample.level.name, attributes: [.font: font, .foregroundColor: levelColor]))
+            rows.append(.info(title))
         }
 
         let stats = MemoryStats.current()
-        usageItem.title = "\(formatter.string(fromByteCount: Int64(stats.used))) of \(formatter.string(fromByteCount: Int64(stats.total))) used · Swap \(formatter.string(fromByteCount: Int64(stats.swapUsed)))"
+        let usage = "\(formatter.string(fromByteCount: Int64(stats.used))) of \(formatter.string(fromByteCount: Int64(stats.total))) used · Swap \(formatter.string(fromByteCount: Int64(stats.swapUsed)))"
+        rows.append(.info(NSAttributedString(string: usage, attributes: [.font: font, .foregroundColor: NSColor.labelColor])))
+        rows.append(.separator)
+        rows.append(.header("Top Memory"))
 
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.tabStops = [NSTextTab(textAlignment: .right, location: 250)]
-        let font = NSFont.menuFont(ofSize: 0)
-        let processes = demo.enabled ? demo.processes : Processes.top(Self.processCount)
-        for (index, item) in processItems.enumerated() {
-            guard index < processes.count else {
-                item.isHidden = true
-                continue
-            }
-            let process = processes[index]
-            let path = Processes.path(of: process.pid)
-            let name = demo.enabled ? demo.names[index] : Processes.name(of: process.pid, path: path)
-            let title = NSMutableAttributedString(string: "\(name)\t", attributes: [.font: font, .paragraphStyle: paragraph])
-            title.append(NSAttributedString(string: formatter.string(fromByteCount: Int64(process.footprint)), attributes: [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: font.pointSize, weight: .regular),
-                .foregroundColor: NSColor.secondaryLabelColor,
-                .paragraphStyle: paragraph,
-            ]))
-            item.attributedTitle = title
-            let icon = demo.enabled ? demo.icon(index) : Processes.icon(of: process.pid, path: path)
-            icon.size = NSSize(width: 16, height: 16)
-            item.image = icon
-            item.isHidden = false
+        let groups = demo.enabled ? demo.groups : Processes.topGroups(Self.processCount)
+        for group in groups {
+            let icon = demo.enabled ? demo.icon(for: group) : Processes.icon(for: group)
+            rows.append(.process(icon: icon, name: group.name, count: group.count, size: formatter.string(fromByteCount: Int64(group.footprint))))
         }
+
+        rows.append(.separator)
+        rows.append(.intervals(options: Self.intervals, selected: interval))
+        rows.append(.action("Launch at Login", checked: SMAppService.mainApp.status == .enabled, shortcut: nil, .toggleLaunchAtLogin))
+        rows.append(.action("Open Activity Monitor", checked: false, shortcut: nil, .openActivityMonitor))
+        rows.append(.separator)
+        rows.append(.action("Quit MenuRAM", checked: false, shortcut: "⌘Q", .quit))
+        return rows
     }
 
-    @objc private func selectInterval(_ sender: NSMenuItem) {
-        guard let value = sender.representedObject as? TimeInterval else { return }
-        interval = value
-        startTimer()
-    }
-
-    @objc private func toggleLaunchAtLogin() {
-        do {
-            if SMAppService.mainApp.status == .enabled {
-                try SMAppService.mainApp.unregister()
-            } else {
-                try SMAppService.mainApp.register()
+    private func perform(_ action: DropdownAction) {
+        switch action {
+        case .openActivityMonitor:
+            let url = URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app")
+            NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
+        case .toggleLaunchAtLogin:
+            do {
+                if SMAppService.mainApp.status == .enabled {
+                    try SMAppService.mainApp.unregister()
+                } else {
+                    try SMAppService.mainApp.register()
+                }
+            } catch {
+                NSAlert(error: error).runModal()
             }
-        } catch {
-            NSAlert(error: error).runModal()
+        case .setInterval(let value):
+            interval = value
+            startTimer()
+        case .quit:
+            NSApp.terminate(nil)
         }
-    }
-
-    @objc private func openActivityMonitor() {
-        let url = URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app")
-        NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
     }
 }
