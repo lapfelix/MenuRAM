@@ -19,7 +19,12 @@ final class Demo {
 
     let groups: [ProcessGroup] = [
         ProcessGroup(name: "Xcode", footprint: 9_100_000_000, count: 12, iconPath: nil),
-        ProcessGroup(name: "Claude Code", footprint: 6_800_000_000, count: 19, iconPath: nil),
+        ProcessGroup(name: "Claude Code", footprint: 6_800_000_000, count: 19, iconPath: nil, sessions: [
+            ProcessGroup(name: "tts-research", footprint: 3_900_000_000, count: 6, iconPath: nil, detail: "speech"),
+            ProcessGroup(name: "ios-app", footprint: 1_700_000_000, count: 7, iconPath: nil, detail: "firebase (Node.js)"),
+            ProcessGroup(name: "MenuRAM", footprint: 700_000_000, count: 4, iconPath: nil),
+            ProcessGroup(name: "website", footprint: 500_000_000, count: 2, iconPath: nil),
+        ]),
         ProcessGroup(name: "Safari", footprint: 3_900_000_000, count: 23, iconPath: nil),
         ProcessGroup(name: "Simulator", footprint: 2_400_000_000, count: 214, iconPath: nil),
         ProcessGroup(name: "Finder", footprint: 410_000_000, count: 1, iconPath: nil),

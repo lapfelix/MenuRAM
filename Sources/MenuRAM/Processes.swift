@@ -7,6 +7,10 @@ struct ProcessGroup {
     var footprint: UInt64
     var count: Int
     var iconPath: String?
+    /// For agents, one entry per session, named after its project folder.
+    var sessions: [ProcessGroup] = []
+    /// The heaviest thing inside a session, when it stands out.
+    var detail: String?
 }
 
 /// Groups processes as people think of them: an app with its helpers, an agent with all it spawned, a typed command.
@@ -48,7 +52,7 @@ enum Processes {
 
         // What a process inherits from its ancestors, memoized because siblings share long chains.
         enum Lineage {
-            case agent(String)
+            case agent(String, session: pid_t)
             case app(path: String, name: String)
             case terminal
             case root(pid_t)
@@ -59,7 +63,12 @@ enum Processes {
             guard let info = infos[pid] else { return .root(pid) }
             let result: Lineage
             if let agent = agentName(info) {
-                result = .agent(agent)
+                // Subagents belong to the session of the outermost agent above them.
+                var session = pid
+                if info.ppid > 1, info.ppid != pid, depth < 64, case .agent(agent, let parentSession) = lineage(of: info.ppid, depth: depth + 1) {
+                    session = parentSession
+                }
+                result = .agent(agent, session: session)
             } else if let app = bundle(of: info.path) {
                 result = app.isTerminal ? .terminal : .app(path: app.path, name: app.name)
             } else if info.ppid <= 1 || info.ppid == pid || depth > 64 || infos[info.ppid] == nil {
@@ -68,7 +77,7 @@ enum Processes {
                 // A shell passes on its agent or app, but starts a new command root.
                 let parentIsShell = shells.contains(infos[info.ppid]?.name.trimmingCharacters(in: ["-"]) ?? "")
                 switch lineage(of: info.ppid, depth: depth + 1) {
-                case .agent(let name): result = .agent(name)
+                case .agent(let name, let session): result = .agent(name, session: session)
                 case .app(let path, let name): result = .app(path: path, name: name)
                 case .terminal: result = .root(pid)
                 case .root(let root): result = .root(parentIsShell ? pid : root)
@@ -82,7 +91,7 @@ enum Processes {
         func key(for pid: pid_t) -> (Key, String, String?) {
             if let app = bundle(of: infos[pid]?.path) { return (.app(app.path), app.name, app.path) }
             switch lineage(of: pid) {
-            case .agent(let name): return (.agent(name), name, nil)
+            case .agent(let name, _): return (.agent(name), name, nil)
             case .app(let path, let name): return (.app(path), name, path)
             case .terminal, .root:
                 break
@@ -97,20 +106,50 @@ enum Processes {
             return (.command(name), name, infos[root]?.path)
         }
 
+        struct Session {
+            var footprint: UInt64 = 0
+            var count = 0
+            var heaviest: (pid: pid_t, footprint: UInt64)?
+        }
         var groups: [Key: ProcessGroup] = [:]
+        var sessions: [Key: [pid_t: Session]] = [:]
         for (pid, info) in infos {
             guard let footprint = info.footprint, footprint > 0 else { continue }
             let (key, name, icon) = key(for: pid)
             groups[key, default: ProcessGroup(name: name, footprint: 0, count: 0, iconPath: icon)].footprint += footprint
             groups[key]?.count += 1
+            if case .agent = key, case .agent(_, let root) = lineage(of: pid) {
+                var session = sessions[key, default: [:]][root, default: Session()]
+                session.footprint += footprint
+                session.count += 1
+                if agentName(info) == nil, footprint > session.heaviest?.footprint ?? 0 { session.heaviest = (pid, footprint) }
+                sessions[key, default: [:]][root] = session
+            }
         }
-        return groups.values.sorted { $0.footprint > $1.footprint }.prefix(limit).map { group in
-            guard let bundlePath = group.iconPath, bundlePath.hasSuffix(".app"),
-                  let info = Bundle(path: bundlePath)?.infoDictionary else { return group }
-            var named = group
-            named.name = (info["CFBundleDisplayName"] as? String) ?? (info["CFBundleName"] as? String) ?? group.name
-            return named
+
+        return groups.sorted { $0.value.footprint > $1.value.footprint }.prefix(limit).map { key, group in
+            var group = group
+            if let bundlePath = group.iconPath, bundlePath.hasSuffix(".app"), let info = Bundle(path: bundlePath)?.infoDictionary {
+                group.name = (info["CFBundleDisplayName"] as? String) ?? (info["CFBundleName"] as? String) ?? group.name
+            }
+            group.sessions = (sessions[key] ?? [:]).sorted { $0.value.footprint > $1.value.footprint }.map { root, session in
+                var detail: String?
+                // Named only when it's a sizable share, like a model running inside the session.
+                if let heaviest = session.heaviest, heaviest.footprint > 200_000_000, heaviest.footprint * 4 > session.footprint {
+                    detail = commandName(heaviest.pid, info: infos[heaviest.pid])
+                }
+                return ProcessGroup(name: projectName(of: root), footprint: session.footprint, count: session.count, iconPath: nil, detail: detail)
+            }
+            return group
         }
+    }
+
+    private static func projectName(of pid: pid_t) -> String {
+        var info = proc_vnodepathinfo()
+        guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, Int32(MemoryLayout<proc_vnodepathinfo>.size)) > 0 else { return "pid \(pid)" }
+        let path = withUnsafeBytes(of: info.pvi_cdir.vip_path) { string(from: $0) }
+        if path == NSHomeDirectory() { return "~" }
+        return path.split(separator: "/").last.map(String.init) ?? path
     }
 
     private static func agentName(_ info: Info) -> String? {

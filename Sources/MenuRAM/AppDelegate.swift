@@ -6,6 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private static let intervals: [TimeInterval] = [0.5, 1, 2, 5, 10]
     private static let intervalKey = "UpdateInterval"
     private static let processCount = 5
+    private static let sessionCount = 6
 
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let sampler = MemorySampler()
@@ -14,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var timer: Timer?
     private var pressureSource: DispatchSourceMemoryPressure?
     private var dropdown: Dropdown?
+    private var expandedGroups: Set<String> = []
     private var dropdownClosedAt: TimeInterval = 0
     private var pressedLayer: CALayer?
 
@@ -135,9 +137,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         rows.append(.header("Top Memory"))
 
         let groups = demo.enabled ? demo.groups : Processes.topGroups(Self.processCount)
-        for group in groups {
-            let icon = demo.enabled ? demo.icon(for: group) : Processes.icon(for: group)
-            rows.append(.process(icon: icon, name: group.name, count: group.count, size: formatter.string(fromByteCount: Int64(group.footprint))))
+        rows += Self.groupRows(groups, expanded: expandedGroups, formatter: formatter) { [demo] group in
+            demo.enabled ? demo.icon(for: group) : Processes.icon(for: group)
         }
 
         rows.append(.separator)
@@ -146,6 +147,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         rows.append(.action("Open Activity Monitor", checked: false, shortcut: nil, .openActivityMonitor))
         rows.append(.separator)
         rows.append(.action("Quit MenuRAM", checked: false, shortcut: "⌘Q", .quit))
+        return rows
+    }
+
+    static func groupRows(_ groups: [ProcessGroup], expanded expandedGroups: Set<String>, formatter: ByteCountFormatter, icon: (ProcessGroup) -> NSImage) -> [DropdownRow] {
+        var rows: [DropdownRow] = []
+        for group in groups {
+            let expandable = group.sessions.count > 1
+            let expanded = expandable && expandedGroups.contains(group.name)
+            rows.append(.process(ProcessRow(icon: icon(group), name: group.name, count: group.count, size: formatter.string(fromByteCount: Int64(group.footprint)), expansion: expandable ? expanded : nil)))
+            guard expanded else { continue }
+            for session in group.sessions.prefix(sessionCount) {
+                rows.append(.process(ProcessRow(name: session.name, detail: session.detail, count: session.count, size: formatter.string(fromByteCount: Int64(session.footprint)))))
+            }
+            let rest = group.sessions.dropFirst(sessionCount)
+            if !rest.isEmpty {
+                let size = rest.reduce(0) { $0 + $1.footprint }
+                rows.append(.process(ProcessRow(name: "\(rest.count) more", count: 0, size: formatter.string(fromByteCount: Int64(size)))))
+            }
+        }
         return rows
     }
 
@@ -164,6 +184,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } catch {
                 NSAlert(error: error).runModal()
             }
+        case .toggleGroup(let name):
+            if expandedGroups.remove(name) == nil { expandedGroups.insert(name) }
+            dropdown?.update(rows: makeRows())
         case .setInterval(let value):
             interval = value
             startTimer()

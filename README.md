@@ -25,6 +25,8 @@ Memory is the physical footprint, the same number as Activity Monitor's Memory c
 - **Apps** include everything inside their bundle and every helper macOS holds them responsible for, so
   Safari includes all its web content processes and ChatGPT includes its Codex renderers.
 - **Claude Code** and **Codex** sessions include everything they spawn: MCP servers, shells, builds.
+  Expand the row to see each session by project folder, with anything heavy running inside it, like a
+  local model, named next to it.
 - **Terminal commands** are grouped by the command you ran, not under the terminal app. Runtimes are
   named after their script, like `wrangler (Node.js)`.
 - The **iOS Simulator** and **Spotlight** get one row each instead of hundreds of daemons.

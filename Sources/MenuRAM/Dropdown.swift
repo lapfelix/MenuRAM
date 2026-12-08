@@ -2,6 +2,7 @@ import AppKit
 
 enum DropdownAction {
     case openActivityMonitor
+    case toggleGroup(String)
     case toggleLaunchAtLogin
     case setInterval(TimeInterval)
     case quit
@@ -10,7 +11,7 @@ enum DropdownAction {
 enum DropdownRow {
     case info(NSAttributedString)
     case header(String)
-    case process(icon: NSImage?, name: String, count: Int, size: String)
+    case process(ProcessRow)
     case separator
     case intervals(options: [TimeInterval], selected: TimeInterval)
     case action(String, checked: Bool, shortcut: String?, DropdownAction)
@@ -25,11 +26,22 @@ enum DropdownRow {
 
     var action: DropdownAction? {
         switch self {
-        case .info, .process: .openActivityMonitor
+        case .process(let row): row.expansion.map { _ in .toggleGroup(row.name) } ?? .openActivityMonitor
+        case .info: .openActivityMonitor
         case .action(_, _, _, let action): action
         case .header, .separator, .intervals: nil
         }
     }
+}
+
+struct ProcessRow {
+    var icon: NSImage?
+    var name: String
+    var detail: String?
+    var count: Int
+    var size: String
+    /// nil when the row can't expand; otherwise whether it is expanded.
+    var expansion: Bool?
 }
 
 /// A menu look-alike: a real NSMenu leaves ~7 MB of heap behind after it first opens; this is freed on close.
@@ -46,7 +58,7 @@ final class Dropdown: NSObject {
         panel = DropdownPanel(contentRect: NSRect(origin: .zero, size: view.fittingSize), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         super.init()
         view.perform = { [weak self] action in
-            self?.close()
+            if case .toggleGroup = action {} else { self?.close() }
             perform(action)
         }
         view.cancel = { [weak self] in self?.close() }
@@ -127,7 +139,7 @@ private final class DropdownPanel: NSPanel {
 }
 
 private final class DropdownView: NSView {
-    private static let width: CGFloat = 290
+    private static let width: CGFloat = 320
     private static let padding: CGFloat = 5
     private static let inset: CGFloat = 14
     private static let font = NSFont.menuFont(ofSize: 0)
@@ -196,17 +208,31 @@ private final class DropdownView: NSView {
                 drawText(title, in: content)
             case .header(let text):
                 drawText(text, font: Self.headerFont, color: .secondaryLabelColor, in: content)
-            case .process(let icon, let name, let count, let size):
-                let sizeWidth = drawText(size, font: Self.digitFont, color: secondary, in: content, alignRight: true)
-                icon?.draw(in: NSRect(x: content.minX, y: content.midY - 8, width: 16, height: 16), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            case .process(let row):
+                let sizeWidth = drawText(row.size, font: Self.digitFont, color: secondary, in: content, alignRight: true)
+                row.icon?.draw(in: NSRect(x: content.minX, y: content.midY - 8, width: 16, height: 16), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
                 var nameRect = content
                 nameRect.origin.x += 22
                 nameRect.size.width -= 22 + sizeWidth + 12
-                let title = NSMutableAttributedString(string: name, attributes: [.font: Self.font, .foregroundColor: primary])
-                if count > 1 {
-                    title.append(NSAttributedString(string: "  \(count)", attributes: [.font: Self.digitFont, .foregroundColor: secondary]))
+                // The name truncates first so the detail or count stays visible.
+                let suffix: NSAttributedString? = if let detail = row.detail {
+                    NSAttributedString(string: "  \(detail)", attributes: [.font: Self.font, .foregroundColor: secondary])
+                } else if row.count > 1 {
+                    NSAttributedString(string: "  \(row.count)", attributes: [.font: Self.digitFont, .foregroundColor: secondary])
+                } else {
+                    nil
                 }
-                drawText(title, in: nameRect)
+                let chevronWidth: CGFloat = row.expansion == nil ? 0 : 16
+                let suffixWidth = min(suffix?.size().width ?? 0, nameRect.width / 2)
+                var titleRect = nameRect
+                titleRect.size.width -= suffixWidth + chevronWidth
+                var x = titleRect.minX + drawText(row.name, font: Self.font, color: primary, in: titleRect)
+                if let suffix {
+                    x += drawText(suffix, in: NSRect(x: x, y: nameRect.minY, width: suffixWidth, height: nameRect.height))
+                }
+                if let expanded = row.expansion {
+                    drawSymbol(expanded ? "chevron.down" : "chevron.right", color: secondary, at: NSPoint(x: x + 6, y: content.midY))
+                }
             case .separator:
                 NSColor.separatorColor.setFill()
                 NSRect(x: content.minX, y: rowRect.midY.rounded(.down), width: content.width, height: 1).fill()
@@ -230,18 +256,24 @@ private final class DropdownView: NSView {
                 if let shortcut {
                     trailing = drawText(shortcut, font: Self.font, color: secondary, in: content, alignRight: true) + 8
                 }
-                if checked, let check = NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 12, weight: .semibold)) {
-                    let tinted = NSImage(size: check.size, flipped: false) { rect in
-                        check.draw(in: rect)
-                        primary.set()
-                        rect.fill(using: .sourceAtop)
-                        return true
-                    }
-                    tinted.draw(in: NSRect(x: content.maxX - trailing - check.size.width, y: content.midY - check.size.height / 2, width: check.size.width, height: check.size.height), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+                if checked {
+                    drawSymbol("checkmark", color: primary, at: NSPoint(x: content.maxX - trailing - 12, y: content.midY))
                 }
                 drawText(title, font: Self.font, color: primary, in: content)
             }
         }
+    }
+
+    /// Draws an SF Symbol tinted with `color`, its leading edge at `point.x`, centered on `point.y`.
+    private func drawSymbol(_ name: String, color: NSColor, at point: NSPoint) {
+        guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 10, weight: .semibold)) else { return }
+        let tinted = NSImage(size: symbol.size, flipped: false) { rect in
+            symbol.draw(in: rect)
+            color.set()
+            rect.fill(using: .sourceAtop)
+            return true
+        }
+        tinted.draw(in: NSRect(x: point.x, y: point.y - symbol.size.height / 2, width: symbol.size.width, height: symbol.size.height), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
     }
 
     @discardableResult
@@ -313,7 +345,12 @@ private final class DropdownView: NSView {
         case 53: cancel?() // escape
         case 125: moveHover(by: 1) // down
         case 126: moveHover(by: -1) // up
-        case 123, 124: moveSegment(by: event.keyCode == 124 ? 1 : -1)
+        case 123, 124:
+            if let hovered, case .process(let row) = rows[hovered], let expanded = row.expansion {
+                if expanded != (event.keyCode == 124) { perform?(.toggleGroup(row.name)) }
+            } else {
+                moveSegment(by: event.keyCode == 124 ? 1 : -1)
+            }
         case 36, 76, 49: // return, enter, space
             if let hovered, let action = rows[hovered].action { perform?(action) }
             else if let hovered, case .intervals(let options, _) = rows[hovered], let hoveredSegment { perform?(.setInterval(options[hoveredSegment])) }
@@ -359,7 +396,7 @@ private final class DropdownView: NSView {
             let label: String
             switch row {
             case .info(let text): label = text.string
-            case .process(_, let name, let count, let size): label = count > 1 ? "\(name), \(count) processes, \(size)" : "\(name), \(size)"
+            case .process(let row): label = [row.name, row.detail, row.count > 1 ? "\(row.count) processes" : nil, row.size, row.expansion.map { $0 ? "expanded" : "collapsed" }].compactMap { $0 }.joined(separator: ", ")
             case .action(let title, let checked, _, _): label = checked ? "\(title), on" : title
             case .header(let text): label = text
             case .intervals(_, let selected): label = "Update every \(Self.label(for: selected))"
